@@ -1,0 +1,96 @@
+import hashlib
+import json
+import tempfile
+import unittest
+from pathlib import Path
+from unittest.mock import patch
+
+import synth_routing as routing
+
+
+def example(uid="one"):
+    unit = 0.577350269
+    features = (
+        [0.0, unit, 0.0, 0.0, unit] + [0.0] * 11 + [-0.018042196, unit, 0.0, -unit]
+    )
+    return {
+        "id": uid,
+        "oracle": {"authority": "reference_only"},
+        "result": {"is_llm_teacher": False, "teacher_grounded": False},
+        "scenario": {
+            "context": "A",
+            "compact_input": {
+                "feature_dim": 48,
+                "compact_dim": 16,
+                "features": features,
+            },
+        },
+    }
+
+
+class ReplayTests(unittest.TestCase):
+    def test_original_trigrams_and_split(self):
+        train, test = routing.partition([example(), example("two")])
+        self.assertEqual(train, {})
+        self.assertEqual(test["one"], test["two"])
+        self.assertEqual(
+            routing.split_name(tuple(routing.compact_view(routing.featurize("B")))),
+            "train",
+        )
+
+    def test_changed_feature(self):
+        for index in (1, 17):
+            row = example()
+            row["scenario"]["compact_input"]["features"][index] += 1e-9
+            with self.assertRaisesRegex(ValueError, "feature mismatch"):
+                routing.partition([row])
+
+    def test_duplicate(self):
+        with self.assertRaisesRegex(ValueError, "duplicate ID"):
+            routing.partition([example(), example()])
+
+    def test_overlap(self):
+        with self.assertRaisesRegex(ValueError, "overlapping compact"):
+            routing.check_disjoint({"one": (0.0,)}, {"two": (-0.0,)})
+        with self.assertRaisesRegex(ValueError, "overlapping IDs"):
+            routing.check_disjoint({"one": (0.0,)}, {"one": (1.0,)})
+
+    def test_teacher(self):
+        row = example()
+        row["result"]["teacher_grounded"] = True
+        with self.assertRaisesRegex(ValueError, "reference_only"):
+            routing.partition([row])
+
+    def test_replay_and_tampering(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            factory = Path(tmp)
+            batch = factory / routing.FIXTURE / routing.BATCH
+            batch.parent.mkdir(parents=True)
+            data = json.dumps(example()).encode() + b"\n"
+            batch.write_bytes(data.replace(b"\n", b"\r\n"))
+            manifest = factory / routing.FIXTURE / "MANIFEST.json"
+            payload = json.dumps(
+                {
+                    "files": {
+                        routing.BATCH: {
+                            "sha256": hashlib.sha256(data).hexdigest(),
+                            "records": 1,
+                        }
+                    },
+                    "baseline": {"train": 0, "test": 1},
+                }
+            ).encode()
+            manifest.write_bytes(payload)
+            with patch.object(
+                routing, "MANIFEST_SHA256", hashlib.sha256(payload).hexdigest()
+            ):
+                report = routing.replay(factory)
+                self.assertEqual(report["authority"], "reference_only")
+                self.assertEqual(report["test_ids"], ["one"])
+                self.assertEqual(report, routing.replay(factory))
+                batch.write_bytes(data + b" ")
+                with self.assertRaisesRegex(ValueError, "jsonl: SHA-256"):
+                    routing.replay(factory)
+                manifest.write_bytes(payload + b" ")
+                with self.assertRaisesRegex(ValueError, "MANIFEST.json: SHA-256"):
+                    routing.replay(factory)
