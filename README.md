@@ -33,3 +33,27 @@ For library use, call `synth_routing.replay(Path(factory_root))` for the report
 or `synth_routing.partition(records)` for the two ID-to-vector dictionaries.
 Run `python -m unittest -v` for the original miniature fixture and rejection
 tests. CI uses only these local tests.
+
+## Recorded teacher traces
+
+The [recorded teacher interface](https://github.com/rmems/synthetic-factory/blob/94f7a20a1a437fe615a89a53b3aed39b3e8902cc/pipelines/moe_teacher_router.py)
+describes routing recordings keyed by context SHA-256. Import and replay a
+local recording, including the original miniature fixture that remains labeled
+`synthetic`, with
+
+```sh
+python -m teacher_trace fixtures/synthetic_mini_trace.json --repeat
+```
+
+The importer binds a trace to its model, pinned 40-hex revision, configuration
+digest, tokenizer, runtime, context digests, contiguous layer order, declared
+layer and expert counts and top-k. It rejects missing identity fields, mutable
+revisions, repeated or out-of-range experts, reordered or dropped layers, a
+reference stand-in named as teacher and any `reference_only` trace. The report
+keeps the trace authority label, lists per-layer alignment against recorded
+router logits (`aligned`, `partial` or `unverified` when logits are missing),
+and reports live model evidence separately as `unavailable`: no model is
+executed and the importer needs no network access or third-party dependencies.
+
+For library use, call `teacher_trace.import_trace(path)`,
+`teacher_trace.replay(trace, contexts)` or `teacher_trace.build_report(trace)`.
