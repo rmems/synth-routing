@@ -8,6 +8,7 @@ import unittest
 from pathlib import Path
 
 from synth_routing.errors import EvaluationError
+from synth_routing.families import REFERENCE_TEMPLATES
 from synth_routing.records import load_records
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -77,8 +78,6 @@ class LoadRecordsTest(unittest.TestCase):
             load_records(self.write_rows(rows))
 
     def test_reference_template_assigns_family(self):
-        from synth_routing.families import REFERENCE_TEMPLATES
-
         rows = miniature_rows()[:1]
         context = REFERENCE_TEMPLATES[4].template.format(
             noun="thermal", adj="bounded", digit=3
@@ -89,6 +88,27 @@ class LoadRecordsTest(unittest.TestCase):
         loaded = load_records(self.write_rows(rows))
         self.assertEqual(loaded.records[0].family, "template-04")
         self.assertEqual(loaded.records[0].family_template_index, 4)
+
+    def test_string_teacher_flags_are_not_teacher_evidence(self):
+        rows = miniature_rows()[:1]
+        rows[0]["result"]["teacher_grounded"] = "false"
+        rows[0]["result"]["is_llm_teacher"] = "true"
+        rows[0]["oracle"]["authority"] = "authoritative"
+        loaded = load_records(self.write_rows(rows))
+        record = loaded.records[0]
+        self.assertIs(record.teacher_grounded, False)
+        self.assertIs(record.is_llm_teacher, False)
+
+    def test_conflicting_declared_family_is_refused(self):
+        rows = miniature_rows()[:1]
+        context = REFERENCE_TEMPLATES[0].template.format(
+            noun="relay", adj="stale", digit=3
+        )
+        rows[0]["scenario"]["context"] = context
+        rows[0]["scenario"]["context_sha256"] = "1" * 64
+        rows[0]["scenario"]["context_family"] = "relay-prose"
+        with self.assertRaises(EvaluationError):
+            load_records(self.write_rows(rows))
 
     def test_missing_file_is_refused(self):
         with self.assertRaises(EvaluationError):

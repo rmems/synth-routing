@@ -69,3 +69,53 @@ class CliTest(unittest.TestCase):
         code, _, stderr = run_cli(["evaluate", "/tmp/definitely-missing.jsonl"])
         self.assertEqual(code, 2)
         self.assertIn("error", json.loads(stderr))
+
+    def test_zero_seeds_is_a_usage_error(self):
+        with self.assertRaises(SystemExit) as caught:
+            run_cli(["evaluate", str(MINIATURE), "--seeds", "0"])
+        self.assertEqual(caught.exception.code, 2)
+
+    def test_nan_min_lift_is_a_usage_error(self):
+        with self.assertRaises(SystemExit) as caught:
+            run_cli(["evaluate", str(MINIATURE), "--min-lift", "nan"])
+        self.assertEqual(caught.exception.code, 2)
+
+    def test_output_must_not_overwrite_input(self):
+        with tempfile.TemporaryDirectory() as directory:
+            source = Path(directory) / "records.jsonl"
+            original = MINIATURE.read_text(encoding="utf-8")
+            source.write_text(original, encoding="utf-8")
+            code, _, stderr = run_cli(
+                ["evaluate", str(source), "--seeds", "1", "--output", str(source)]
+            )
+            self.assertEqual(code, 2)
+            self.assertIn("refusing", json.loads(stderr)["error"])
+            self.assertEqual(source.read_text(encoding="utf-8"), original)
+
+    def test_output_symlink_to_input_is_refused(self):
+        with tempfile.TemporaryDirectory() as directory:
+            source = Path(directory) / "records.jsonl"
+            original = MINIATURE.read_text(encoding="utf-8")
+            source.write_text(original, encoding="utf-8")
+            link = Path(directory) / "report.json"
+            link.symlink_to(source)
+            code, _, stderr = run_cli(
+                ["evaluate", str(source), "--seeds", "1", "--output", str(link)]
+            )
+            self.assertEqual(code, 2)
+            self.assertIn("refusing", json.loads(stderr)["error"])
+            self.assertEqual(source.read_text(encoding="utf-8"), original)
+
+    def test_output_hardlink_to_input_is_refused(self):
+        with tempfile.TemporaryDirectory() as directory:
+            source = Path(directory) / "records.jsonl"
+            original = MINIATURE.read_text(encoding="utf-8")
+            source.write_text(original, encoding="utf-8")
+            link = Path(directory) / "report.json"
+            link.hardlink_to(source)
+            code, _, stderr = run_cli(
+                ["evaluate", str(source), "--seeds", "1", "--output", str(link)]
+            )
+            self.assertEqual(code, 2)
+            self.assertIn("refusing", json.loads(stderr)["error"])
+            self.assertEqual(source.read_text(encoding="utf-8"), original)

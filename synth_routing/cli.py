@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import math
 import sys
 from pathlib import Path
 
@@ -11,6 +12,57 @@ from .errors import EvaluationError, SplitLeakError
 from .experiment import DEFAULT_SEEDS, MIN_LIFT, MIN_TEST_RECORDS, run_experiment
 from .records import load_records
 from .splits import freeze_family_split, leak_self_check, split_problems
+
+
+def _positive_int(value: str) -> int:
+    try:
+        number = int(value)
+    except ValueError as exc:
+        raise argparse.ArgumentTypeError(f"expected an integer, got {value!r}") from exc
+    if number < 1:
+        raise argparse.ArgumentTypeError(f"must be >= 1, got {number}")
+    return number
+
+
+def _fraction(value: str) -> float:
+    try:
+        number = float(value)
+    except ValueError as exc:
+        raise argparse.ArgumentTypeError(f"expected a number, got {value!r}") from exc
+    if not math.isfinite(number) or not 0.0 < number < 1.0:
+        raise argparse.ArgumentTypeError(
+            f"must be a finite number between 0 and 1, got {value!r}"
+        )
+    return number
+
+
+def _non_negative_finite_float(value: str) -> float:
+    try:
+        number = float(value)
+    except ValueError as exc:
+        raise argparse.ArgumentTypeError(f"expected a number, got {value!r}") from exc
+    if not math.isfinite(number) or number < 0.0:
+        raise argparse.ArgumentTypeError(
+            f"must be a finite non-negative number, got {value!r}"
+        )
+    return number
+
+
+def _ensure_output_is_not_input(input_path: str, output_path: str) -> None:
+    """Refuse an output path that refers to the input records file."""
+
+    source = Path(input_path)
+    target = Path(output_path)
+    same = False
+    try:
+        same = target.exists() and source.exists() and target.samefile(source)
+    except OSError:
+        same = False
+    if same or target.resolve() == source.resolve():
+        raise EvaluationError(
+            f"--output {output_path} refers to the input records file; refusing "
+            "to overwrite the dataset"
+        )
 
 
 def _parse_holdout_families(value: str | None) -> list[str] | None:
@@ -23,6 +75,8 @@ def _parse_holdout_families(value: str | None) -> list[str] | None:
 
 
 def _cmd_evaluate(args: argparse.Namespace) -> int:
+    if args.output:
+        _ensure_output_is_not_input(args.records, args.output)
     loaded = load_records(args.records)
     report = run_experiment(
         loaded.records,
@@ -80,13 +134,14 @@ def main(argv: list[str] | None = None) -> int:
     evaluate.add_argument("records", help="oracle-grounded router records (JSONL)")
     evaluate.add_argument(
         "--seeds",
-        type=int,
+        type=_positive_int,
         default=len(DEFAULT_SEEDS),
-        help="number of family-split seeds to draw, 0..N-1 (default: %(default)s)",
+        metavar="N",
+        help="number of family-split seeds to draw, 0..N-1 (default: %(default)s, must be >= 1)",
     )
     evaluate.add_argument(
         "--holdout-fraction",
-        type=float,
+        type=_fraction,
         default=0.3,
         help="target share of records on the held-out side (default: %(default)s)",
     )
@@ -97,13 +152,13 @@ def main(argv: list[str] | None = None) -> int:
     )
     evaluate.add_argument(
         "--min-lift",
-        type=float,
+        type=_non_negative_finite_float,
         default=MIN_LIFT,
         help="reference gate minimum lift over majority (default: %(default)s)",
     )
     evaluate.add_argument(
         "--min-test-records",
-        type=int,
+        type=_positive_int,
         default=MIN_TEST_RECORDS,
         help="reference gate minimum held-out records (default: %(default)s)",
     )
@@ -120,7 +175,7 @@ def main(argv: list[str] | None = None) -> int:
     )
     leak.add_argument("records", help="oracle-grounded router records (JSONL)")
     leak.add_argument("--seed", type=int, default=0)
-    leak.add_argument("--holdout-fraction", type=float, default=0.3)
+    leak.add_argument("--holdout-fraction", type=_fraction, default=0.3)
     leak.add_argument("--holdout-families", default=None)
     leak.set_defaults(handler=_cmd_leak_check)
 

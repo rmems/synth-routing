@@ -28,7 +28,7 @@ The reference fixture is pinned in `rmems/synthetic-factory` at commit `94f7a20a
 
 ## What the experiment does
 
-**Context family.** A context family is the prompt template a context was instantiated from; contexts that differ only in noun, adjective or digit slots belong to the same family. The ten reference templates from the Factory generator are pinned in `synth_routing/families.py`, and a record may declare `scenario.context_family` directly (the miniature fixture does this). Records that match no known template fall back to a normalized context skeleton.
+**Context family.** A context family is the prompt template a context was instantiated from; contexts that differ only in noun, adjective or digit slots belong to the same family. The ten reference templates from the Factory generator are pinned in `synth_routing/families.py`, and a record may declare `scenario.context_family` directly (the miniature fixture does this). A declaration that conflicts with the reference template a context matches is refused, so partially annotated data cannot split one repeated template across families. Records that match no known template fall back to a normalized skeleton with digits and known reference slot words masked.
 
 **Frozen split.** `freeze_family_split` assigns whole families to train or test before any scaler or model is fitted, using a family-level draw from the seed. The split digest is a sha256 over the seed, fraction, family sides and record ids. Validation refuses a split where any family straddles it, where ids are missing or duplicated across sides, or where the digest does not match.
 
@@ -38,9 +38,9 @@ The reference fixture is pinned in `rmems/synthetic-factory` at commit `94f7a20a
 
 **Scores.** Top-1 accuracy is the model's most probable expert against the record's labelled top-1 expert (the oracle's modal top-1 across layers). Top-k overlap is, per record, the fraction of the model's top-k experts that each recorded layer's top-k experts also contain, averaged over layers. Results are reported per split seed and aggregated (mean, sample std, normal-approximation 95% interval), separately by source (the record's `scenario.domain`).
 
-**Reference gate.** For each learned model and seed, lift over majority must clear `max(min_lift, two Agresti-Coull standard errors of the model's test accuracy)` with at least 20 held-out records, mirroring the reference escalation gate.
+**Reference gate.** For each learned model and seed, lift over majority must clear `max(min_lift, two Agresti-Coull standard errors of the model's test accuracy)` with at least 20 held-out records, mirroring the reference escalation gate. Gate inputs are validated: `--min-lift` must be finite and non-negative, `--min-test-records` and `--seeds` must be positive integers, and `--holdout-fraction` must be between 0 and 1. `--output` refuses any path that refers to the input records file.
 
-**Real-model transfer.** `real_model_transfer` is reported as `unmeasured` while every record is `reference_only` (`is_llm_teacher: false`, `teacher_grounded: false`). It becomes measured only when an independently sourced recorded teacher trace is supplied. No live model is called by this repository.
+**Real-model transfer.** `real_model_transfer` is decided by the held-out records that were actually scored, not by flags elsewhere in the corpus. It stays `unmeasured` until an authoritative teacher trace is present on the held-out side: a record counts as teacher evidence only when `result.teacher_grounded` and `result.is_llm_teacher` are genuine booleans set to `true` and `oracle.authority` is `authoritative`. No live model is called by this repository.
 
 ## Results
 

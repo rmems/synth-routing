@@ -159,12 +159,45 @@ def reference_template_matches(context: str) -> tuple[ContextTemplate, ...]:
     )
 
 
-def assign_family(context: str, *, declared: str | None = None) -> FamilyAssignment:
-    """The family a context belongs to, frozen before any split is drawn."""
+_SLOT_WORD_PATTERN = re.compile(
+    r"\b(?:"
+    + "|".join(
+        re.escape(word)
+        for word in sorted(
+            set(TEMPLATE_NOUNS) | set(TEMPLATE_ADJECTIVES),
+            key=len,
+            reverse=True,
+        )
+    )
+    + r")\b"
+)
 
-    if isinstance(declared, str) and declared.strip():
-        family_id = declared.strip()
-        return FamilyAssignment(family_id=family_id, label=family_id, template_index=None)
+
+def normalized_context_skeleton(context: str) -> str:
+    """Digits and known reference slot words masked, whitespace collapsed.
+
+    Unknown contexts are grouped by this skeleton, so two variants of the same
+    unknown template that only swap a reference noun or adjective (or a digit)
+    still share one family id.
+    """
+
+    def mask(match: re.Match[str]) -> str:
+        word = match.group(0)
+        return "{noun}" if word in TEMPLATE_NOUNS else "{adj}"
+
+    masked = _SLOT_WORD_PATTERN.sub(mask, context)
+    masked = re.sub(r"\d+", "#", masked)
+    return " ".join(masked.split())
+
+
+def assign_family(context: str, *, declared: str | None = None) -> FamilyAssignment:
+    """The family a context belongs to, frozen before any split is drawn.
+
+    A reference-template context keeps its template family. A declaration that
+    disagrees with that template identity is refused, so partially annotated
+    data cannot split one repeated template across two families.
+    """
+
     matches = reference_template_matches(context)
     if len(matches) > 1:
         raise EvaluationError(
@@ -172,15 +205,30 @@ def assign_family(context: str, *, declared: str | None = None) -> FamilyAssignm
             f"({', '.join(match.family_id for match in matches)}); "
             "reference templates must be mutually exclusive"
         )
+    declared_id = (
+        declared.strip() if isinstance(declared, str) and declared.strip() else None
+    )
     if len(matches) == 1:
         match = matches[0]
+        if declared_id is not None and declared_id != match.family_id:
+            raise EvaluationError(
+                f"declared context family {declared_id!r} conflicts with reference "
+                f"template {match.family_id!r}; repeated templates must keep one "
+                "family identity across the corpus"
+            )
         label = f"{match.domain} context template #{match.index:02d}"
         return FamilyAssignment(
             family_id=match.family_id,
             label=label,
             template_index=match.index,
         )
-    normalized = re.sub(r"\d+", "#", " ".join(context.split()))
-    digest = hashlib.sha256(normalized.encode("utf-8")).hexdigest()[:12]
+    if declared_id is not None:
+        return FamilyAssignment(
+            family_id=declared_id,
+            label=declared_id,
+            template_index=None,
+        )
+    skeleton = normalized_context_skeleton(context)
+    digest = hashlib.sha256(skeleton.encode("utf-8")).hexdigest()[:12]
     family_id = f"derived-{digest}"
     return FamilyAssignment(family_id=family_id, label=family_id, template_index=None)

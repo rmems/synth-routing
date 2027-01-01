@@ -104,32 +104,99 @@ def _dataset_summary(
     }
 
 
-def real_model_transfer_status(records: Sequence[Record]) -> dict[str, Any]:
-    """Transfer to a real teacher's routes is unmeasured without a teacher trace."""
+def is_teacher_evidence(record: Record) -> bool:
+    """Whether a record carries authoritative teacher evidence.
 
-    teacher_grounded = sum(1 for record in records if record.teacher_grounded)
-    llm_teacher = sum(1 for record in records if record.is_llm_teacher)
-    if teacher_grounded == 0:
+    A record counts only when the genuine-boolean flags agree on a teacher
+    route and the oracle holds authoritative (not reference_only) authority.
+    Binding the trace to a pinned revision, tokenizer and routing shape stays
+    the trace importer's job before such records reach this experiment.
+    """
+
+    return (
+        record.teacher_grounded
+        and record.is_llm_teacher
+        and record.oracle_authority == "authoritative"
+    )
+
+
+def real_model_transfer_status(
+    scored_records: Sequence[Record],
+    corpus_records: Sequence[Record] | None = None,
+) -> dict[str, Any]:
+    """Transfer to a real teacher's routes stays unmeasured without held-out teacher evidence.
+
+    The status is decided by the records that were actually scored (the held-out
+    sides), not by flags elsewhere in the corpus: a teacher-grounded family that
+    only ever lands in training does not measure real-model transfer.
+    """
+
+    corpus = list(corpus_records) if corpus_records is not None else list(scored_records)
+    scored = list(scored_records)
+    held_out_teacher = sum(1 for record in scored if is_teacher_evidence(record))
+    corpus_teacher = sum(1 for record in corpus if is_teacher_evidence(record))
+    corpus_llm_teacher = sum(1 for record in corpus if record.is_llm_teacher)
+    counts = {
+        "held_out_teacher_grounded_records": held_out_teacher,
+        "held_out_records_scored": len(scored),
+        "corpus_teacher_grounded_records": corpus_teacher,
+        "corpus_is_llm_teacher_records": corpus_llm_teacher,
+    }
+    if held_out_teacher == 0:
         return {
             "status": "unmeasured",
-            "teacher_grounded_records": teacher_grounded,
-            "is_llm_teacher_records": llm_teacher,
+            **counts,
             "reason": (
-                "no independently sourced teacher trace is available: every record "
-                "is reference_only (is_llm_teacher: false, teacher_grounded: false), "
-                "so prediction on a real model's expert routes is not measured"
+                "no independently sourced teacher trace is held out: "
+                f"{held_out_teacher} of {len(scored)} scored records are "
+                f"teacher-grounded ({corpus_teacher} of {len(corpus)} corpus records "
+                "carry authoritative teacher evidence), so prediction on a real "
+                "model's expert routes is not measured"
             ),
             "requires": (
                 "an independently sourced recorded teacher trace with a pinned model "
                 "revision, tokenizer, runtime, context digest, layer order, expert "
-                "count and top-k"
+                "count and top-k, held out from fitting"
             ),
         }
     return {
         "status": "measured_on_teacher_trace",
-        "teacher_grounded_records": teacher_grounded,
-        "is_llm_teacher_records": llm_teacher,
+        **counts,
     }
+
+
+def _validate_gate_inputs(
+    min_lift: float, min_test_records: int, holdout_fraction: float
+) -> None:
+    """Refuse gate inputs that would fake the decision or emit invalid JSON."""
+
+    if (
+        isinstance(min_lift, bool)
+        or not isinstance(min_lift, (int, float))
+        or not math.isfinite(min_lift)
+        or min_lift < 0.0
+    ):
+        raise EvaluationError(
+            f"min_lift must be a finite non-negative number, got {min_lift!r}"
+        )
+    if (
+        isinstance(min_test_records, bool)
+        or not isinstance(min_test_records, int)
+        or min_test_records < 1
+    ):
+        raise EvaluationError(
+            f"min_test_records must be a positive integer, got {min_test_records!r}"
+        )
+    if (
+        isinstance(holdout_fraction, bool)
+        or not isinstance(holdout_fraction, (int, float))
+        or not math.isfinite(holdout_fraction)
+        or not 0.0 < holdout_fraction < 1.0
+    ):
+        raise EvaluationError(
+            "holdout_fraction must be a finite number between 0 and 1, "
+            f"got {holdout_fraction!r}"
+        )
 
 
 def _evaluate_split(
@@ -152,6 +219,12 @@ def _evaluate_split(
     train_samples = to_samples(train)
     test_samples = to_samples(test)
     scaled_train, scaled_test, scaler = standardize(train_samples, test_samples)
+    if [sample.record_id for sample in scaled_test] != [
+        record.record_id for record in test
+    ]:
+        raise EvaluationError(
+            "standardize must preserve held-out record ids and order"
+        )
     features_by_id = {
         sample.record_id: sample.features for sample in scaled_test
     }
@@ -197,6 +270,9 @@ def _evaluate_split(
         "train_families": list(split.train_families),
         "test_families": list(split.test_families),
         "scaler": {"fitted_on": "train", "dim": scaler["dim"]},
+        "teacher_grounded_test_records": sum(
+            1 for record in test if is_teacher_evidence(record)
+        ),
         "models": model_report,
         "per_source": per_source,
     }
@@ -310,6 +386,7 @@ def run_experiment(
     records = list(records)
     if not records:
         raise EvaluationError("no records to evaluate")
+    _validate_gate_inputs(min_lift, min_test_records, holdout_fraction)
     seed_list = tuple(int(seed) for seed in seeds)
     if not seed_list:
         raise EvaluationError("at least one split seed is required")
@@ -332,6 +409,7 @@ def run_experiment(
         )
 
     seed_results: list[dict[str, Any]] = []
+    scored_ids: set[str] = set()
     for seed in seed_list:
         split = freeze_family_split(
             records,
@@ -342,6 +420,7 @@ def run_experiment(
         problems = split_problems(split, records)
         if problems:
             raise SplitLeakError(problems)
+        scored_ids.update(split.test_ids)
         seed_results.append(
             _evaluate_split(
                 split,
@@ -354,6 +433,9 @@ def run_experiment(
         )
 
     aggregate = _aggregate(seed_results)
+    scored_records = [
+        record for record in records if record.record_id in scored_ids
+    ]
     return {
         "schema": SCHEMA,
         "dataset": _dataset_summary(
@@ -422,5 +504,5 @@ def run_experiment(
             "by_source": _aggregate_by_source(seed_results),
         },
         "comparison": _comparison(aggregate, seed_results),
-        "real_model_transfer": real_model_transfer_status(records),
+        "real_model_transfer": real_model_transfer_status(scored_records, records),
     }

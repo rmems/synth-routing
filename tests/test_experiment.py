@@ -3,7 +3,9 @@
 from __future__ import annotations
 
 import json
+import tempfile
 import unittest
+from dataclasses import replace
 from pathlib import Path
 
 from synth_routing.errors import EvaluationError
@@ -80,9 +82,12 @@ class MiniatureExperimentTest(unittest.TestCase):
     def test_real_model_transfer_is_unmeasured(self):
         transfer = self.report["real_model_transfer"]
         self.assertEqual(transfer["status"], "unmeasured")
-        self.assertEqual(transfer["teacher_grounded_records"], 0)
+        self.assertEqual(transfer["held_out_teacher_grounded_records"], 0)
+        self.assertEqual(transfer["corpus_teacher_grounded_records"], 0)
         self.assertIn("teacher trace", transfer["reason"])
         self.assertTrue(self.report["dataset"]["provenance"]["reference_only"])
+        for entry in self.report["results"]["per_seed"]:
+            self.assertEqual(entry["teacher_grounded_test_records"], 0)
 
     def test_report_is_identical_across_runs(self):
         again = run_experiment(
@@ -126,6 +131,75 @@ class MiniatureExperimentTest(unittest.TestCase):
         )
 
 
+class TeacherEvidenceTest(unittest.TestCase):
+    def setUp(self):
+        self._dir = tempfile.TemporaryDirectory()
+        self.addCleanup(self._dir.cleanup)
+
+    def _load_with_teacher_family(self, family_id: str):
+        rows = [
+            json.loads(line)
+            for line in MINIATURE.read_text(encoding="utf-8").splitlines()
+            if line.strip()
+        ]
+        marked = 0
+        for row in rows:
+            if row["scenario"]["context_family"] == family_id:
+                row["result"]["teacher_grounded"] = True
+                row["result"]["is_llm_teacher"] = True
+                row["oracle"]["authority"] = "authoritative"
+                marked += 1
+        path = Path(self._dir.name) / "teacher_rows.jsonl"
+        path.write_text(
+            "".join(json.dumps(row, sort_keys=True) + "\n" for row in rows),
+            encoding="utf-8",
+        )
+        return load_records(path), marked
+
+    def test_teacher_evidence_in_training_only_stays_unmeasured(self):
+        loaded, marked = self._load_with_teacher_family("mini-notes")
+        self.assertEqual(marked, 5)
+        report = run_experiment(
+            loaded.records,
+            seeds=(0,),
+            holdout_families=["mini-list"],
+        )
+        transfer = report["real_model_transfer"]
+        self.assertEqual(transfer["status"], "unmeasured")
+        self.assertEqual(transfer["held_out_teacher_grounded_records"], 0)
+        self.assertEqual(transfer["corpus_teacher_grounded_records"], 5)
+        self.assertEqual(
+            report["results"]["per_seed"][0]["teacher_grounded_test_records"], 0
+        )
+
+    def test_teacher_evidence_on_held_out_side_measures_transfer(self):
+        loaded, _ = self._load_with_teacher_family("mini-notes")
+        report = run_experiment(
+            loaded.records,
+            seeds=(0,),
+            holdout_families=["mini-notes"],
+        )
+        transfer = report["real_model_transfer"]
+        self.assertEqual(transfer["status"], "measured_on_teacher_trace")
+        self.assertEqual(transfer["held_out_teacher_grounded_records"], 5)
+        self.assertEqual(
+            report["results"]["per_seed"][0]["teacher_grounded_test_records"], 5
+        )
+
+    def test_reference_only_authority_is_not_teacher_evidence(self):
+        loaded, _ = self._load_with_teacher_family("mini-notes")
+        records = [
+            replace(record, oracle_authority="reference_only")
+            for record in loaded.records
+        ]
+        report = run_experiment(
+            records,
+            seeds=(0,),
+            holdout_families=["mini-notes"],
+        )
+        self.assertEqual(report["real_model_transfer"]["status"], "unmeasured")
+
+
 class ExperimentErrorTest(unittest.TestCase):
     def test_single_family_dataset_is_refused(self):
         records = make_dataset(family_count=1, per_family=8)
@@ -136,3 +210,18 @@ class ExperimentErrorTest(unittest.TestCase):
         records = make_dataset(family_count=4, per_family=4)
         with self.assertRaises(EvaluationError):
             run_experiment(records, seeds=())
+
+    def test_nan_min_lift_is_refused(self):
+        records = make_dataset(family_count=4, per_family=4)
+        with self.assertRaises(EvaluationError):
+            run_experiment(records, seeds=(0,), min_lift=float("nan"))
+
+    def test_non_positive_min_test_records_is_refused(self):
+        records = make_dataset(family_count=4, per_family=4)
+        with self.assertRaises(EvaluationError):
+            run_experiment(records, seeds=(0,), min_test_records=0)
+
+    def test_nan_holdout_fraction_is_refused(self):
+        records = make_dataset(family_count=4, per_family=4)
+        with self.assertRaises(EvaluationError):
+            run_experiment(records, seeds=(0,), holdout_fraction=float("nan"))

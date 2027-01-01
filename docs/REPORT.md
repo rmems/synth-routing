@@ -76,8 +76,8 @@ per-source sample is small (1–7 seeds of 8 records each).
 
 ## Real-model transfer
 
-- Status: `unmeasured` — no independently sourced teacher trace is available: every record is reference_only (is_llm_teacher: false, teacher_grounded: false), so prediction on a real model's expert routes is not measured.
-- Required to measure it: an independently sourced recorded teacher trace with a pinned model revision, tokenizer, runtime, context digest, layer order, expert count and top-k.
+- Status: `unmeasured` — no independently sourced teacher trace is held out: 0 of 72 scored records are teacher-grounded (0 of 80 corpus records carry authoritative teacher evidence), so prediction on a real model's expert routes is not measured.
+- Required to measure it: an independently sourced recorded teacher trace with a pinned model revision, tokenizer, runtime, context digest, layer order, expert count and top-k, held out from fitting.
 
 ## Miniature fixture run
 

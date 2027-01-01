@@ -165,10 +165,14 @@ def _record_from_row(
         else {}
     )
     authority = oracle.get("authority")
-    is_llm_teacher = bool(result.get("is_llm_teacher")) or bool(
-        fingerprint.get("is_llm_teacher")
+    # Teacher flags are admitted only as genuine booleans: a string such as
+    # "false" is truthy and must not turn reference-only output into teacher
+    # evidence.
+    is_llm_teacher = (
+        result.get("is_llm_teacher") is True
+        or fingerprint.get("is_llm_teacher") is True
     )
-    teacher_grounded = bool(result.get("teacher_grounded"))
+    teacher_grounded = result.get("teacher_grounded") is True
     return (
         Record(
             record_id=record_id,
