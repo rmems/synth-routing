@@ -39,6 +39,7 @@ NONLINEAR_MARGIN = 0.03
 STDERR_METHOD = "agresti_coull"
 
 VERDICT_NOT_LEARNABLE = "not_learnable_from_compact_inputs"
+VERDICT_NOT_LEARNABLE_FULL = "not_learnable_from_full_inputs"
 VERDICT_LINEAR = "learnable_linear"
 VERDICT_NONLINEAR = "learnable_nonlinear"
 
@@ -478,18 +479,19 @@ def _verdict(
     test_count: int,
     mlp_accuracy: float,
     logistic_accuracy: float,
+    not_learnable_verdict: str = VERDICT_NOT_LEARNABLE,
 ) -> str:
     if test_count < MIN_TEST_RECORDS:
-        return VERDICT_NOT_LEARNABLE
+        return not_learnable_verdict
     if lift < required_lift:
-        return VERDICT_NOT_LEARNABLE
+        return not_learnable_verdict
     if mlp_accuracy > logistic_accuracy + NONLINEAR_MARGIN:
         return VERDICT_NONLINEAR
     return VERDICT_LINEAR
 
 
 def _gate_reason(verdict: str, report: dict[str, Any], inputs: str) -> str:
-    if verdict == VERDICT_NOT_LEARNABLE:
+    if verdict in (VERDICT_NOT_LEARNABLE, VERDICT_NOT_LEARNABLE_FULL):
         test_count = report["test"]
         if test_count < MIN_TEST_RECORDS:
             detail = (
@@ -535,13 +537,16 @@ def _confusion_matrix(
 
 
 def _evaluate_view(
-    train: list[Sample], test: list[Sample], inputs: str
+    train: list[Sample],
+    test: list[Sample],
+    inputs: str,
+    not_learnable_verdict: str = VERDICT_NOT_LEARNABLE,
 ) -> dict[str, Any]:
     """Run the three baselines on one feature view and return its report."""
-    if len(train) + len(test) < 8:
-        raise ValueError("need at least 8 samples to evaluate a baseline")
     if not train or not test:
         raise ValueError("degenerate split; cannot evaluate a baseline")
+    if len(train) + len(test) < 8:
+        raise ValueError("need at least 8 samples to evaluate a baseline")
     labels = sorted({sample.label for sample in train})
     if len(labels) < 2:
         raise ValueError("router labels are constant; nothing to distil")
@@ -580,6 +585,7 @@ def _evaluate_view(
         len(test),
         mlp_report["accuracy"],
         logistic_report["accuracy"],
+        not_learnable_verdict=not_learnable_verdict,
     )
     report = {
         "inputs": inputs,
@@ -613,7 +619,7 @@ def _evaluate_view(
     must_beat = max(
         [report["best"]["accuracy"]] + [model["accuracy"] for model in models.values()]
     )
-    escalate = verdict != VERDICT_NOT_LEARNABLE
+    escalate = verdict not in (VERDICT_NOT_LEARNABLE, VERDICT_NOT_LEARNABLE_FULL)
     report["beats_majority"] = {
         name: models[name]["accuracy"] > majority_accuracy
         for name in ("logistic_regression", "mlp")
@@ -762,8 +768,12 @@ def compare_baselines(factory: Path) -> dict[str, Any]:
         )
         for record in test_records
     ]
-    compact = _evaluate_view(compact_train, compact_test, "compact inputs")
-    full = _evaluate_view(full_train, full_test, "full inputs")
+    compact = _evaluate_view(
+        compact_train, compact_test, "compact inputs", VERDICT_NOT_LEARNABLE
+    )
+    full = _evaluate_view(
+        full_train, full_test, "full inputs", VERDICT_NOT_LEARNABLE_FULL
+    )
     discrepancies = _manifest_discrepancies(compact, manifest)
     actual_correct = {
         name: compact["models"][name]["correct"]

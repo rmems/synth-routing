@@ -42,15 +42,17 @@ This replays the [reference baselines](https://github.com/rmems/synthetic-factor
 on the pinned fixture: majority class, multinomial logistic regression and a
 one-hidden-layer MLP. On the 20-value compact inputs it reproduces the manifest's
 18, 16 and 17 correct top-1 predictions out of 32; otherwise the report lists
-each discrepancy. Scaling is fitted on the 48 training inputs only.
+each discrepancy. Scaling is fitted on the 48 training records only.
 
 The report publishes a confusion matrix for every baseline, per-domain
-denominators, the distinct context count (70 records cover 70 distinct contexts,
-42 train and 28 test), and the reference gate identity (`reference_moe_router`,
+denominators, the distinct context count (80 records cover 70 distinct contexts:
+42 in the 48 train records and 28 in the 32 test records), and the reference
+gate identity (`reference_moe_router`,
 seed 7, `reference_only`, not an LLM teacher). Both the 48 source features and
 the 20-value compact view are evaluated on the same 32 held-out records. Each
 view reports every trained model that fails to beat the majority class and the
-escalation gate result (`not_learnable_from_compact_inputs`).
+escalation gate result (`not_learnable_from_compact_inputs` for compact inputs
+and `not_learnable_from_full_inputs` for full inputs).
 
 For library use, call `routing_baselines.compare_baselines(Path(factory_root))`.
 `standardize`, `majority_baseline`, `logistic_baseline` and `mlp_baseline`

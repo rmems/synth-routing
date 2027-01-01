@@ -108,30 +108,60 @@ def placeholder_baseline(records):
     return {"train": len(train), "test": len(test)}
 
 
-def failing_baseline(report):
-    compact = report["views"]["compact"]
+def pinned_baseline():
+    """Fixed miniature results; a model regression must not redefine them."""
     return {
-        "samples": compact["samples"],
-        "train": compact["train"],
-        "test": compact["test"],
-        "classes": compact["classes"],
-        "feature_dim": compact["feature_dim"],
-        "holdout_pct": compact["holdout_pct"],
-        "target": compact["target"],
-        "min_lift": compact["min_lift"],
-        "min_test_records": compact["min_test_records"],
-        "lift_over_majority": compact["lift_over_majority"],
-        "test_accuracy_stderr": compact["test_accuracy_stderr"],
-        "stderr_method": compact["stderr_method"],
-        "required_lift": compact["required_lift"],
-        "verdict": compact["verdict"],
-        "best": compact["best"],
-        "scaler": {
-            "fitted_on": compact["scaler"]["fitted_on"],
-            "dim": compact["scaler"]["dim"],
+        "samples": 13,
+        "train": 9,
+        "test": 4,
+        "classes": [1, 2, 3],
+        "feature_dim": 20,
+        "holdout_pct": 30,
+        "target": "top1_expert",
+        "min_lift": 0.05,
+        "min_test_records": 20,
+        "lift_over_majority": 0.0,
+        "test_accuracy_stderr": 0.176777,
+        "stderr_method": "agresti_coull",
+        "required_lift": 0.353553,
+        "verdict": "not_learnable_from_compact_inputs",
+        "best": {"model": "mlp", "accuracy": 0.5},
+        "scaler": {"fitted_on": "train", "dim": 20},
+        "baselines": {
+            "majority_class": {
+                "model": "majority_class",
+                "accuracy": 0.5,
+                "predicts": 2,
+                "train_support": 4,
+            },
+            "logistic_regression": {
+                "model": "logistic_regression",
+                "accuracy": 0.5,
+                "train_accuracy": 0.888889,
+                "iterations": 120,
+                "learning_rate": 0.5,
+                "l2": 0.0001,
+            },
+            "mlp": {
+                "model": "mlp",
+                "accuracy": 0.5,
+                "train_accuracy": 0.888889,
+                "hidden": 12,
+                "iterations": 120,
+                "learning_rate": 0.3,
+                "seed": 17,
+            },
         },
-        "baselines": {name: dict(model) for name, model in compact["models"].items()},
-        "escalation": dict(compact["gate"]),
+        "escalation": {
+            "escalate_to_snn": False,
+            "verdict": "not_learnable_from_compact_inputs",
+            "must_beat": 0.5,
+            "reason": (
+                "the holdout is 4 records, below the 20 needed for a baseline "
+                "number to mean anything — the target is not learnable from "
+                "these compact inputs, so an SNN student is not justified"
+            ),
+        },
     }
 
 
@@ -141,11 +171,13 @@ class ScalingTests(unittest.TestCase):
             baselines.Sample("a", (1.0, 2.0), 1, "prose"),
             baselines.Sample("b", (3.0, 4.0), 2, "prose"),
         ]
-        scaled_train, _, scaler = baselines.standardize(
+        scaled_train, scaled_test, scaler = baselines.standardize(
             train, [baselines.Sample("c", (100.0, -50.0), 1, "prose")]
         )
         self.assertEqual(scaler["mean"], [2.0, 3.0])
         self.assertEqual(scaler["scale"], [1.0, 1.0])
+        self.assertEqual(scaled_train[0].features, (-1.0, -1.0))
+        self.assertEqual(scaled_test[0].features, (98.0, -53.0))
         other_scaled_train, _, other_scaler = baselines.standardize(
             train, [baselines.Sample("d", (1e6, 1e6), 2, "prose")]
         )
@@ -173,6 +205,24 @@ class GateTests(unittest.TestCase):
             baselines._verdict(0.0, required_full, 32, 18 / 32, 17 / 32),
             baselines.VERDICT_NOT_LEARNABLE,
         )
+        self.assertEqual(
+            baselines._verdict(
+                0.0,
+                required_full,
+                32,
+                18 / 32,
+                17 / 32,
+                not_learnable_verdict=baselines.VERDICT_NOT_LEARNABLE_FULL,
+            ),
+            baselines.VERDICT_NOT_LEARNABLE_FULL,
+        )
+
+
+class ViewTests(unittest.TestCase):
+    def test_empty_train_split_is_rejected_before_scaling(self):
+        test = [baselines.Sample(f"s{index}", (0.0,), 1, "prose") for index in range(8)]
+        with self.assertRaisesRegex(ValueError, "degenerate split"):
+            baselines._evaluate_view([], test, "compact inputs")
 
 
 class ReportTests(unittest.TestCase):
@@ -217,16 +267,19 @@ class ReportTests(unittest.TestCase):
         full = report["views"]["full"]
         self.assertEqual(compact["feature_dim"], 20)
         self.assertEqual(full["feature_dim"], 48)
-        self.assertEqual(
-            compact["test"], full["test"], len(report["split"]["held_out_ids"])
-        )
+        self.assertEqual(compact["test"], full["test"])
+        self.assertEqual(compact["test"], len(report["split"]["held_out_ids"]))
         self.assertTrue(report["comparison"]["same_held_out_records"])
         self.assertEqual(report["comparison"]["held_out"], 4)
         self.assertEqual(compact["scaler"]["fitted_on"], "train")
         self.assertEqual(compact["scaler"]["dim"], 20)
         self.assertEqual(full["scaler"]["fitted_on"], "train")
         self.assertEqual(full["scaler"]["dim"], 48)
+        self.assertEqual(compact["verdict"], baselines.VERDICT_NOT_LEARNABLE)
+        self.assertEqual(full["verdict"], baselines.VERDICT_NOT_LEARNABLE_FULL)
         for view in (compact, full):
+            self.assertEqual(view["gate"]["verdict"], view["verdict"])
+            self.assertFalse(view["gate"]["escalate_to_snn"])
             for name, model in view["models"].items():
                 matrix = view["confusion_matrix"][name]
                 self.assertEqual(matrix["labels"], [1, 2, 3])
@@ -256,13 +309,44 @@ class ReportTests(unittest.TestCase):
         second = json.dumps(baselines.compare_baselines(self.root), sort_keys=True)
         self.assertEqual(first, second)
 
-    def test_manifest_discrepancy_is_isolated(self):
-        expected = failing_baseline(self.report)
+    def test_pinned_miniature_results_and_discrepancies(self):
+        expected = pinned_baseline()
         digest = write_fixture(self.root, self.records, expected)
         with patch.object(routing, "MANIFEST_SHA256", digest):
             report = baselines.compare_baselines(self.root)
         self.assertTrue(report["reference_baseline"]["reproduced"])
         self.assertEqual(report["reference_baseline"]["discrepancies"], [])
+        self.assertEqual(
+            report["reference_baseline"]["actual_correct"],
+            {"majority_class": 2, "logistic_regression": 2, "mlp": 2},
+        )
+        summaries = {
+            view_name: {
+                name: (
+                    model["correct"],
+                    model["accuracy"],
+                    model.get("train_accuracy"),
+                )
+                for name, model in report["views"][view_name]["models"].items()
+            }
+            for view_name in ("compact", "full")
+        }
+        self.assertEqual(
+            summaries["compact"],
+            {
+                "majority_class": (2, 0.5, None),
+                "logistic_regression": (2, 0.5, 0.888889),
+                "mlp": (2, 0.5, 0.888889),
+            },
+        )
+        self.assertEqual(
+            summaries["full"],
+            {
+                "majority_class": (2, 0.5, None),
+                "logistic_regression": (1, 0.25, 0.888889),
+                "mlp": (1, 0.25, 0.888889),
+            },
+        )
         tampered = json.loads(json.dumps(expected))
         tampered["baselines"]["mlp"]["accuracy"] = 0.99
         digest = write_fixture(self.root, self.records, tampered)
