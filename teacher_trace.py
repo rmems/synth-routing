@@ -94,14 +94,16 @@ def _check_teacher_identity(recording: dict[str, Any]) -> dict[str, Any]:
             raise TraceError(f"teacher {field} must be a non-empty string")
 
     revision = teacher["revision_or_checkpoint"]
-    if not isinstance(revision, str) or not COMMIT_SHA_RE.match(revision.strip()):
+    if not isinstance(revision, str) or not COMMIT_SHA_RE.fullmatch(
+        revision.strip()
+    ):
         raise TraceError(
             f"recording names a mutable revision {revision!r}; a trace must "
             "pin a resolved 40-hex commit"
         )
 
     configuration = teacher["configuration_sha256"]
-    if not isinstance(configuration, str) or not SHA256_RE.match(
+    if not isinstance(configuration, str) or not SHA256_RE.fullmatch(
         configuration.strip()
     ):
         raise TraceError(
@@ -150,7 +152,7 @@ def _check_teacher_identity(recording: dict[str, Any]) -> dict[str, Any]:
     if authority == AUTHORITY_SYNTHETIC and is_llm_teacher:
         raise TraceError("synthetic trace must declare is_llm_teacher: false")
 
-    model = teacher["model"]
+    model = teacher["model"].strip()
     if model in NON_TEACHER_ORACLE_NAMES:
         raise TraceError(
             f"recording names {model!r} as its teacher, which is a non-teacher "
@@ -160,7 +162,7 @@ def _check_teacher_identity(recording: dict[str, Any]) -> dict[str, Any]:
     return {
         "authority": authority,
         "is_llm_teacher": is_llm_teacher,
-        "model": model.strip(),
+        "model": model,
         "revision_or_checkpoint": revision.strip(),
         "configuration_sha256": configuration.strip(),
         "tokenizer": teacher["tokenizer"].strip(),
@@ -240,6 +242,18 @@ def _check_layer(
     for field in ("top1_top2_margin", "routing_entropy"):
         if not _is_number(layer.get(field)):
             raise TraceError(f"{digest}: layers[{index}] missing {field}")
+    margin = float(layer["top1_top2_margin"])
+    if margin < 0:
+        raise TraceError(
+            f"{digest}: layers[{index}].top1_top2_margin must be nonnegative"
+        )
+    entropy = float(layer["routing_entropy"])
+    max_entropy = math.log(identity["num_local_experts"])
+    if entropy < 0 or entropy > max_entropy + RECOMPUTE_TOLERANCE:
+        raise TraceError(
+            f"{digest}: layers[{index}].routing_entropy must lie in "
+            f"[0, {max_entropy:.6f}]"
+        )
 
     if logits is not None:
         if not _experts_align_with_logits(experts, logits):
@@ -250,13 +264,11 @@ def _check_layer(
         ordered = sorted(logits, reverse=True)
         expected_margin = round(ordered[0] - ordered[1], 6)
         expected_entropy = round(_entropy_nats(_softmax(logits)), 6)
-        margin = float(layer["top1_top2_margin"])
         if abs(margin - expected_margin) > RECOMPUTE_TOLERANCE:
             raise TraceError(
                 f"{digest}: layers[{index}].top1_top2_margin is {layer['top1_top2_margin']} "
                 f"but router_logits give {expected_margin}"
             )
-        entropy = float(layer["routing_entropy"])
         if abs(entropy - expected_entropy) > RECOMPUTE_TOLERANCE:
             raise TraceError(
                 f"{digest}: layers[{index}].routing_entropy is {layer['routing_entropy']} "
@@ -328,7 +340,7 @@ def _check_observations(
         entry = observations[digest]
         if not isinstance(digest, str):
             raise TraceError(f"invalid context digest: {digest!r}")
-        if not SHA256_RE.match(digest):
+        if not SHA256_RE.fullmatch(digest):
             raise TraceError(f"invalid context digest: {digest!r}")
         if not isinstance(entry, dict):
             raise TraceError(f"{digest}: observation must be an object")
@@ -349,7 +361,7 @@ def _check_observations(
 
 
 def validate_trace(recording: Any) -> dict[str, Any]:
-    """Validate a recorded routing trace and bind it to its declared identity."""
+    """Validate a trace, bind its identity, and stamp a canonical input digest."""
     if not isinstance(recording, dict):
         raise TraceError("recording must be a JSON object")
     oracle = recording.get("oracle")
@@ -365,7 +377,8 @@ def validate_trace(recording: Any) -> dict[str, Any]:
             raise TraceError(f"recording is missing trace field: {field}")
     identity = _check_teacher_identity(recording)
     observations = _check_observations(recording, identity)
-    return {
+    canonical = json.dumps(recording, sort_keys=True, separators=(",", ":"))
+    trace = {
         "authority": identity["authority"],
         "is_llm_teacher": identity["is_llm_teacher"],
         "run_id": recording["run_id"].strip(),
@@ -385,6 +398,8 @@ def validate_trace(recording: Any) -> dict[str, Any]:
         },
         "observations": observations,
     }
+    trace["trace_sha256"] = hashlib.sha256(canonical.encode("utf-8")).hexdigest()
+    return trace
 
 
 def import_trace(path: Path | str) -> dict[str, Any]:
@@ -396,6 +411,7 @@ def import_trace(path: Path | str) -> dict[str, Any]:
     except json.JSONDecodeError as error:
         raise TraceError(f"trace is not valid JSON: {error}") from error
     trace = validate_trace(recording)
+    # Bind the report to the exact LF-normalized file bytes.
     trace["trace_sha256"] = digest
     return trace
 
@@ -439,6 +455,9 @@ def build_report(trace: dict[str, Any]) -> dict[str, Any]:
                 row["top_k_experts"], row["router_logits"]
             )
         )
+        # "aligned" requires router logits for every context in the layer;
+        # missing logits leave the layer "partial" or "unverified" even when
+        # every logged context agrees with its recorded experts.
         if not logits_rows:
             alignment = "unverified"
         elif aligned == len(rows):

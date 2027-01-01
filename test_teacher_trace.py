@@ -46,6 +46,10 @@ class FixtureTests(unittest.TestCase):
             identity["revision_or_checkpoint"],
             "0123456789abcdef0123456789abcdef01234567",
         )
+        self.assertEqual(
+            identity["configuration_sha256"],
+            "0d0033143f6f9360dcd9f8b521ab38de686ec6007ca7a9ad70b6e455ddaa8ece",
+        )
         self.assertEqual(identity["tokenizer"], "synthetic-byte-tokenizer-v1")
         self.assertEqual(identity["runtime"], "synth-routing-offline/0.1")
         self.assertEqual(identity["num_layers"], 3)
@@ -95,6 +99,12 @@ class FixtureTests(unittest.TestCase):
             trace = teacher.import_trace(write(tmp, doc))
         routes = teacher.replay(trace, ["synthetic mini context gamma"])
         self.assertEqual(routes[0]["top1_expert"], 2)
+
+    def test_validated_trace_can_be_reported_directly(self):
+        trace = teacher.validate_trace(recording())
+        report = teacher.build_report(trace)
+        self.assertEqual(len(report["trace_sha256"]), 64)
+        self.assertEqual(report["route_status"], "valid")
 
     def test_trace_digest_changes_with_input(self):
         doc = recording()
@@ -201,12 +211,15 @@ class IdentityTests(unittest.TestCase):
         self.assertEqual(report["model_evidence"]["status"], "unavailable")
 
     def test_reference_trace_mislabeled_as_teacher_output(self):
-        doc = recording()
-        doc["authority"] = "teacher"
-        doc["teacher"]["is_llm_teacher"] = True
-        doc["teacher"]["model"] = "reference_moe_router"
-        with self.assertRaisesRegex(teacher.TraceError, "non-teacher stand-in"):
-            teacher.validate_trace(doc)
+        for model in ("reference_moe_router", " reference_moe_router "):
+            doc = recording()
+            doc["authority"] = "teacher"
+            doc["teacher"]["is_llm_teacher"] = True
+            doc["teacher"]["model"] = model
+            with self.subTest(model=model), self.assertRaisesRegex(
+                teacher.TraceError, "non-teacher stand-in"
+            ):
+                teacher.validate_trace(doc)
 
         doc = recording()
         doc["authority"] = "reference_only"
@@ -296,6 +309,26 @@ class RouteTests(unittest.TestCase):
         del first_entry(doc)["layers"][0]["top1_top2_margin"]
         self.assert_rejected(doc, "missing top1_top2_margin")
 
+    def test_metric_bounds_hold_without_logits(self):
+        doc = recording()
+        for entry in doc["observations"].values():
+            for layer in entry["layers"]:
+                del layer["router_logits"]
+        first_entry(doc)["layers"][0]["top1_top2_margin"] = -10
+        self.assert_rejected(doc, "nonnegative")
+        doc = recording()
+        for entry in doc["observations"].values():
+            for layer in entry["layers"]:
+                del layer["router_logits"]
+        first_entry(doc)["layers"][0]["routing_entropy"] = -1
+        self.assert_rejected(doc, "routing_entropy must lie")
+        doc = recording()
+        for entry in doc["observations"].values():
+            for layer in entry["layers"]:
+                del layer["router_logits"]
+        first_entry(doc)["layers"][0]["routing_entropy"] = 2.0
+        self.assert_rejected(doc, "routing_entropy must lie")
+
     def test_context_digest_must_match_text(self):
         doc = recording()
         first_entry(doc)["context"] = "different context"
@@ -305,6 +338,10 @@ class RouteTests(unittest.TestCase):
         doc = recording()
         key = sorted(doc["observations"])[0]
         doc["observations"]["not-a-digest"] = doc["observations"].pop(key)
+        self.assert_rejected(doc, "invalid context digest")
+        doc = recording()
+        key = sorted(doc["observations"])[0]
+        doc["observations"][key + "\n"] = doc["observations"].pop(key)
         self.assert_rejected(doc, "invalid context digest")
 
     def test_summary_must_match_layers(self):
