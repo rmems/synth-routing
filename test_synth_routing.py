@@ -2,8 +2,10 @@ import hashlib
 import json
 import tempfile
 import unittest
+from contextlib import redirect_stderr, redirect_stdout
+from io import StringIO
 from pathlib import Path
-from unittest.mock import patch
+from unittest.mock import call, patch
 
 import synth_routing as routing
 
@@ -61,6 +63,21 @@ class ReplayTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "reference_only"):
             routing.partition([row])
 
+    def test_repeat_rejects_changed_second_report(self):
+        stdout, stderr = StringIO(), StringIO()
+        reports = [{"test_ids": ["one"]}, {"test_ids": ["two"]}]
+        with (
+            patch("sys.argv", ["synth_routing", "factory", "--repeat"]),
+            patch.object(routing, "replay", side_effect=reports),
+            redirect_stdout(stdout),
+            redirect_stderr(stderr),
+            self.assertRaises(SystemExit) as error,
+        ):
+            routing.main()
+        self.assertEqual(error.exception.code, 2)
+        self.assertIn("reports differ", stderr.getvalue())
+        self.assertEqual(stdout.getvalue(), "")
+
     def test_replay_and_tampering(self):
         with tempfile.TemporaryDirectory() as tmp:
             factory = Path(tmp)
@@ -87,7 +104,16 @@ class ReplayTests(unittest.TestCase):
                 report = routing.replay(factory)
                 self.assertEqual(report["authority"], "reference_only")
                 self.assertEqual(report["test_ids"], ["one"])
-                self.assertEqual(report, routing.replay(factory))
+                stdout = StringIO()
+                with (
+                    patch("sys.argv", ["synth_routing", str(factory), "--repeat"]),
+                    patch.object(routing, "replay", wraps=routing.replay) as replay,
+                    redirect_stdout(stdout),
+                ):
+                    routing.main()
+                self.assertEqual(replay.call_args_list, [call(factory), call(factory)])
+                expected = json.dumps(report, sort_keys=True) + "\n"
+                self.assertEqual(stdout.getvalue(), expected)
                 batch.write_bytes(data + b" ")
                 with self.assertRaisesRegex(ValueError, "jsonl: SHA-256"):
                     routing.replay(factory)
