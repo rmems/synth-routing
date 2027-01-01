@@ -65,6 +65,8 @@ def partition(records):
             raise ValueError(f"{uid}: expected reference_only")
         scenario = record["scenario"]
         view = scenario["compact_input"]
+        if "context" not in scenario or not isinstance(scenario["context"], str):
+            raise ValueError(f"{uid}: expected a string context")
         expected = compact_view(featurize(scenario["context"]))
         if (
             view["feature_dim"] != 48

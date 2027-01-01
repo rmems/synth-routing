@@ -32,13 +32,26 @@ def example(uid="one"):
 
 class ReplayTests(unittest.TestCase):
     def test_original_trigrams_and_split(self):
-        train, test = routing.partition([example(), example("two")])
-        self.assertEqual(train, {})
+        other = example("three")
+        other["scenario"]["context"] = "B"
+        values = routing.compact_view(routing.featurize("B"))
+        other["scenario"]["compact_input"]["features"] = values
+        train, test = routing.partition([example(), example("two"), other])
+        self.assertEqual(train, {"three": tuple(values)})
+        self.assertEqual(set(test), {"one", "two"})
         self.assertEqual(test["one"], test["two"])
-        self.assertEqual(
-            routing.split_name(tuple(routing.compact_view(routing.featurize("B")))),
-            "train",
+
+    def test_context_requires_string(self):
+        row = example()
+        scenario = row["scenario"]
+        scenario["context"] = "123"
+        scenario["compact_input"]["features"] = routing.compact_view(
+            routing.featurize("123")
         )
+        routing.partition([row])
+        scenario["context"] = 123
+        with self.assertRaisesRegex(ValueError, "one: expected a string context"):
+            routing.partition([row])
 
     def test_changed_feature(self):
         for index in (1, 17):
@@ -77,6 +90,31 @@ class ReplayTests(unittest.TestCase):
         self.assertEqual(error.exception.code, 2)
         self.assertIn("reports differ", stderr.getvalue())
         self.assertEqual(stdout.getvalue(), "")
+
+    def test_manifest_counts(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp) / routing.FIXTURE
+            batch = root / routing.BATCH
+            batch.parent.mkdir(parents=True)
+            data = json.dumps(example()).encode()
+            batch.write_bytes(data)
+            digest = hashlib.sha256(data).hexdigest()
+            # Change the total alone, then swap the split with the total intact.
+            for records, train, test in [(2, 0, 1), (1, 1, 0)]:
+                manifest = {
+                    "files": {routing.BATCH: {"sha256": digest, "records": records}},
+                    "baseline": {"train": train, "test": test},
+                }
+                payload = json.dumps(manifest).encode()
+                (root / "MANIFEST.json").write_bytes(payload)
+                with (
+                    self.subTest(records=records, train=train, test=test),
+                    patch.object(
+                        routing, "MANIFEST_SHA256", hashlib.sha256(payload).hexdigest()
+                    ),
+                    self.assertRaisesRegex(ValueError, "split counts disagree"),
+                ):
+                    routing.replay(Path(tmp))
 
     def test_replay_and_tampering(self):
         with tempfile.TemporaryDirectory() as tmp:

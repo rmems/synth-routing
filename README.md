@@ -3,7 +3,11 @@ Offline datasets and baselines for predicting mixture-of-experts routing decisio
 
 ## Reference replay
 
-From this directory with Python 3.12+ and a local Synthetic Factory checkout, run
+Use a local Synthetic Factory checkout at
+`94f7a20a1a437fe615a89a53b3aed39b3e8902cc` or one with identical manifest
+and batch contents after line-ending normalization. The command reads the
+working tree directly and fails on a digest mismatch. From this directory
+with Python 3.12+, run
 
 ```sh
 python -m synth_routing /path/to/synthetic-factory --repeat
