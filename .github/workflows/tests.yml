@@ -1,0 +1,21 @@
+name: tests
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Unit tests
+        run: python3 -m unittest discover -s tests -t . -v
+      - name: Leak check on the miniature fixture
+        run: python3 -m synth_routing leak-check fixtures/miniature_records.jsonl
+      - name: Offline evaluation on the miniature fixture
+        run: python3 -m synth_routing evaluate fixtures/miniature_records.jsonl --seeds 3 > /tmp/miniature_report.json
