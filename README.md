@@ -29,3 +29,29 @@ For library use, call `synth_routing.replay(Path(factory_root))` for the report
 or `synth_routing.partition(records)` for the two ID-to-vector dictionaries.
 Run `python -m unittest -v` for the original miniature fixture and rejection
 tests. CI uses only these local tests.
+
+## Baseline comparison
+
+Using the same Synthetic Factory checkout:
+
+```sh
+python -m routing_baselines /path/to/synthetic-factory --repeat
+```
+
+This replays the [reference baselines](https://github.com/rmems/synthetic-factory/blob/94f7a20a1a437fe615a89a53b3aed39b3e8902cc/pipelines/router_baseline.py)
+on the pinned fixture: majority class, multinomial logistic regression and a
+one-hidden-layer MLP. On the 20-value compact inputs it reproduces the manifest's
+18, 16 and 17 correct top-1 predictions out of 32; otherwise the report lists
+each discrepancy. Scaling is fitted on the 48 training inputs only.
+
+The report publishes a confusion matrix for every baseline, per-domain
+denominators, the distinct context count (70 records cover 70 distinct contexts,
+42 train and 28 test), and the reference gate identity (`reference_moe_router`,
+seed 7, `reference_only`, not an LLM teacher). Both the 48 source features and
+the 20-value compact view are evaluated on the same 32 held-out records. Each
+view reports every trained model that fails to beat the majority class and the
+escalation gate result (`not_learnable_from_compact_inputs`).
+
+For library use, call `routing_baselines.compare_baselines(Path(factory_root))`.
+`standardize`, `majority_baseline`, `logistic_baseline` and `mlp_baseline`
+are available for direct use.
